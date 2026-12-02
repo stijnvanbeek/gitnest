@@ -135,6 +135,18 @@ const HIGHLIGHT_LANGS = {
       'continue', 'return', 'set', 'unset', 'option', 'include', 'project',
     ],
   },
+  python: {
+    comment: '#[^\\n]*', // Python comments run from # to end of line
+    triple: true, // """ and ''' strings can span lines
+    preproc: false,
+    keywords: [
+      'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await',
+      'break', 'case', 'class', 'continue', 'def', 'del', 'elif', 'else',
+      'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in',
+      'is', 'lambda', 'match', 'nonlocal', 'not', 'or', 'pass', 'raise',
+      'return', 'try', 'while', 'with', 'yield',
+    ],
+  },
 };
 const TOKEN_RES = {}; // lang -> { re, classes }, built on first use
 function tokenRe(lang) {
@@ -154,6 +166,10 @@ function tokenRe(lang) {
     if (comment) {
       src += `${src ? '|' : ''}(${comment})`;
       classes.push('tok-com');
+    }
+    if (spec.triple) { // triple-quoted strings (python): must match before plain strings
+      src += '|("""[\\s\\S]*?"""|"""|\'\'\'[\\s\\S]*?\'\'\'|\'\'\')';
+      classes.push('tok-str');
     }
     src += '|("(?:\\\\.|[^"\\\\])*"?|\'(?:\\\\.|[^\'\\\\])*\'?)'; // string / char literal
     classes.push('tok-str');
@@ -183,6 +199,15 @@ function highlightCode(lang, text, state) {
   const { re, classes } = tokenRe(lang);
   let out = '';
   let rest = text;
+  if (state && state.inStr) {
+    // still inside a triple-quoted string from a previous line: everything up
+    // to the closing delimiter is string, the rest is tokenized normally
+    const end = rest.indexOf(state.inStr);
+    if (end === -1) return `<span class="tok-str">${esc(rest)}</span>`;
+    out += `<span class="tok-str">${esc(rest.slice(0, end + 3))}</span>`;
+    rest = rest.slice(end + 3);
+    state.inStr = null;
+  }
   if (state && state.inBlock) {
     // still inside a block comment from a previous line: everything up to the
     // closing */ is comment, the rest is tokenized normally
@@ -206,6 +231,14 @@ function highlightCode(lang, text, state) {
       // is comment and the following lines stay inside the comment
       state.inBlock = true;
     }
+    if (state && cls === 'tok-str' && (m[0] === '"""' || m[0] === "'''")) {
+      // triple-quote opener that does not close on this line: the rest of the
+      // line and the following lines stay inside the string until the same
+      // delimiter closes it
+      state.inStr = m[0];
+      out += `<span class="tok-str">${esc(rest.slice(m.index))}</span>`;
+      return out;
+    }
     out += `<span class="${cls}">${esc(m[0])}</span>`;
     last = m.index + m[0].length;
     if (re.lastIndex === m.index) re.lastIndex++;
@@ -220,6 +253,7 @@ function langForPath(p) {
   if (/\.(?:vert|frag|geom|comp|tesc|tese|glsl|vs|fs)$/i.test(p)) return 'glsl';
   if (/\.json$/i.test(p)) return 'json';
   if (/(?:^|\/)CMakeLists\.txt$/i.test(p) || /\.cmake$/i.test(p)) return 'cmake';
+  if (/\.(?:py|pyw|pyi)$/i.test(p)) return 'python';
   return null;
 }
 
