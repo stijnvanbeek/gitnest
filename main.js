@@ -367,6 +367,7 @@ function registerHandlers() {
 
   ipcMain.handle('repo:status', (e, repo) => git.status(repo));
   ipcMain.handle('repo:files', (e, repo) => git.files(repo));
+  ipcMain.handle('repo:readfile', (e, repo, relPath) => git.readFile(repo, relPath));
   ipcMain.handle('repo:stage', (e, repo, paths) => git.stage(repo, paths));
   ipcMain.handle('repo:unstage', (e, repo, paths) => git.unstage(repo, paths));
   ipcMain.handle('repo:commit', (e, repo, message) => git.commit(repo, message));

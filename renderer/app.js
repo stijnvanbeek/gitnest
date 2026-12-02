@@ -363,26 +363,43 @@ async function selectFile(repoPath, relPath) {
   updateSelToolbar();
   renderTree();
   $('history-pane').querySelector('.pane-header').textContent = `History — ${relPath}`;
-  setDiff(`${relPath} (working tree diff)`, 'Loading…');
+  setDiff(`${relPath}`, 'Loading…');
   const res = await api.log(repoPath, [relPath]);
   state.log = (res && res.entries) || [];
   state.logTruncated = !!(res && res.truncated);
   state.logTotal = res ? res.total : null;
   highlightLogSelection();
   renderLog();
-  await showFileDiff();
+  await showFileContent();
 }
 
-async function showFileDiff() {
+// Whole-file view: a file picked in the tree shows its full content (with
+// syntax highlighting) instead of a working-tree diff.
+async function showFileContent() {
   if (!state.selected || !state.selectedFile) return;
-  const r = await api.diff(state.selected, [state.selectedFile]);
-  let text = r.error ? `error: ${r.error}` : r.text;
-  if (!r.error && !text.trim()) {
-    const untracked = ((state.lastStatus && state.lastStatus.untracked) || [])
-      .some((u) => u.file === state.selectedFile);
-    text = untracked ? `(untracked file, not yet added: ${state.selectedFile})` : '(no changes in this file)';
-  }
-  setDiff(`${state.selectedFile} (working tree diff)`, text);
+  const r = await api.readFile(state.selected, state.selectedFile);
+  if (r.error) { setDiff(state.selectedFile, `error: ${r.error}`); return; }
+  if (r.binary) { setDiff(state.selectedFile, '(binary file, not shown)'); return; }
+  setFileContent(state.selectedFile, r.text || '', langForPath(state.selectedFile));
+}
+
+function setFileContent(header, text, lang) {
+  $('diff-header').textContent = header;
+  const out = $('diff-output');
+  const outTop = out.scrollTop;
+  const outLeft = out.scrollLeft;
+  const lines = String(text).split('\n');
+  const hlState = { inBlock: false };
+  out.innerHTML = lines.map((l, i) => {
+    const body = lang ? highlightCode(lang, l, hlState) : esc(l);
+    const gutter = `<span class="diff-gutter"><span class="diff-no">${i + 1}</span></span>`;
+    return `<div class="diff-row">${gutter}<span class="diff-sign"></span><span class="diff-code">${body || ' '}</span></div>`;
+  }).join('');
+  const gutterW = maxTextWidth(['00000000'], out.querySelector('.diff-no')) + 21;
+  out.style.setProperty('--diff-row-w',
+    `${Math.ceil(maxTextWidth(lines, out.querySelector('.diff-code')) + gutterW) + 14}px`);
+  out.scrollTop = outTop;
+  out.scrollLeft = outLeft;
 }
 
 // ---------- file trees ----------
@@ -437,7 +454,7 @@ function renderFileTree(container, node, repoPath, prefix, depth) {
     row.dataset.file = relPath;
     if (state.selectedFile === relPath) row.classList.add('selected');
     row.style.paddingLeft = `${8 + depth * 14 + 18}px`;
-    row.innerHTML = `<span class="tree-icon file-icon">·</span><span>${esc(file)}</span>`;
+    row.innerHTML = `<span>${esc(file)}</span>`;
     row.addEventListener('click', () => {
       // Same manual double-click detection as the repo rows: the single click
       // re-renders the tree, so a browser dblclick event would never arrive.

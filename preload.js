@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('gitnest', {
   statuses: (paths) => ipcRenderer.invoke('repos:statuses', paths),
   status: (repo) => ipcRenderer.invoke('repo:status', repo),
   files: (repo) => ipcRenderer.invoke('repo:files', repo),
+  readFile: (repo, relPath) => ipcRenderer.invoke('repo:readfile', repo, relPath),
   stage: (repo, paths) => ipcRenderer.invoke('repo:stage', repo, paths),
   unstage: (repo, paths) => ipcRenderer.invoke('repo:unstage', repo, paths),
   commit: (repo, message) => ipcRenderer.invoke('repo:commit', repo, message),
