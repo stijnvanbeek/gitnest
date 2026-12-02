@@ -797,7 +797,8 @@ async function onChangeRowClick(key, ev) {
 // unstages as it goes), in the repository tree Up/Down moves the repo
 // selection. Other panels and unfocused states leave the arrows alone.
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+  const selectAll = e.key.toLowerCase() === 'a' && (e.metaKey || e.ctrlKey);
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && !selectAll) return;
   const t = e.target;
   if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) return;
   const el = document.activeElement;
@@ -806,12 +807,26 @@ document.addEventListener('keydown', (e) => {
   if (inStatus) {
     if (!state.selected || !state.rowOrder.length) return;
     e.preventDefault();
-    navigateChanges(e);
+    if (selectAll) selectAllChanges(); else navigateChanges(e);
   } else if (inTree) {
     e.preventDefault();
     navigateRepos(e);
   }
 });
+
+// Cmd/Ctrl+A in the changes panel selects every stageable change at once.
+// Conflicted rows stay out: they cannot be staged until they are resolved.
+function selectAllChanges() {
+  const prev = new Set(state.selection);
+  state.selection = new Set(state.rowOrder.filter((k) => !k.startsWith('conflicts:')));
+  if (!state.selection.size) return;
+  state.anchor = null;
+  state.changeCursor = null;
+  applySelectionHighlight();
+  updateSelToolbar();
+  showChangesDiff();
+  syncStaging(prev);
+}
 
 function navigateChanges(e) {
   const order = state.rowOrder;
