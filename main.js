@@ -329,13 +329,15 @@ function registerHandlers() {
   // Popup menu on the changes list: commit, revert, and stash actions.
   // Stash sets ONLY the selected (staged) files aside; Unstash applies and
   // removes the latest stash; Discard throws the latest stash away.
-  ipcMain.handle('menu:changes', async (e, repo, n) => {
+  ipcMain.handle('menu:changes', async (e, repo, n, merging) => {
     const stashes = await git.stashList(repo);
     return await new Promise((resolve) => {
       let picked = null;
       const menu = Menu.buildFromTemplate([
         { label: `Commit ${n} file(s)`, click: () => { picked = 'commit'; } },
-        { label: `Revert changes in ${n} file(s)`, click: () => { picked = 'revert'; } },
+        // While a merge is in progress the staged files belong to the merge:
+        // reverting them destroys it, so the option is off.
+        { label: `Revert changes in ${n} file(s)`, enabled: !merging, click: () => { picked = 'revert'; } },
         { type: 'separator' },
         { label: n ? `Stash ${n} selected file(s)` : 'Stash', enabled: !!n, click: () => { picked = 'stash'; } },
         { label: `Unstash${stashes.length ? ` (${stashes.length} in total)` : ''}`, enabled: !!stashes.length, click: () => { picked = 'unstash'; } },
@@ -370,7 +372,7 @@ function registerHandlers() {
   ipcMain.handle('repo:readfile', (e, repo, relPath) => git.readFile(repo, relPath));
   ipcMain.handle('repo:stage', (e, repo, paths) => git.stage(repo, paths));
   ipcMain.handle('repo:unstage', (e, repo, paths) => git.unstage(repo, paths));
-  ipcMain.handle('repo:commit', (e, repo, message) => git.commit(repo, message));
+  ipcMain.handle('repo:commit', (e, repo, message, opts) => git.commit(repo, message, opts || {}));
   ipcMain.handle('repo:push', (e, repo) => git.push(repo));
   ipcMain.handle('repo:pull', (e, repo) => git.pull(repo));
   ipcMain.handle('repo:fetch', (e, repo) => git.fetchAll(repo));

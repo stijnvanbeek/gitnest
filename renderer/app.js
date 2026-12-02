@@ -742,7 +742,10 @@ async function syncStaging(prev) {
   const nextFiles = filesOf(state.selection);
   const nextSet = new Set(nextFiles);
   const toStage = nextFiles.filter((f) => !staged.has(f));
-  const toUnstage = prevFiles.filter((f) => !nextSet.has(f) && staged.has(f));
+  // While a merge is in progress the staged files belong to the merge (the
+  // merged changes live in the index): unstaging any of them would destroy
+  // the merge, so deselection does not unstage until it is concluded.
+  const toUnstage = s.merging ? [] : prevFiles.filter((f) => !nextSet.has(f) && staged.has(f));
   if (toStage.length) await api.stage(state.selected, toStage);
   if (toUnstage.length) await api.unstage(state.selected, toUnstage);
   if (toStage.length || toUnstage.length) {
@@ -1661,7 +1664,12 @@ function initOpLog() {
 $('btn-commit').addEventListener('click', async () => {
   const msg = $('commit-message').value.trim();
   if (!msg) { setResult('Type a commit message first.', true); return; }
-  await runAction('Commit', () => api.commit(state.selected, msg));
+  let r = await runAction('Commit', () => api.commit(state.selected, msg));
+  // An empty merge commit (index matches HEAD while merging) needs a confirm:
+  // it usually means the merged changes were lost before the commit.
+  if (r && r.emptyMerge && confirm(r.error)) {
+    r = await runAction('Commit', () => api.commit(state.selected, msg, { allowEmptyMerge: true }));
+  }
   $('commit-message').value = '';
 });
 
@@ -1670,6 +1678,10 @@ $('btn-commit').addEventListener('click', async () => {
 $('btn-revert').addEventListener('click', async () => {
   if (!state.selected || !state.selection.size) return;
   const s = state.lastStatus || {};
+  if (s.merging) {
+    setResult('A merge is in progress: the staged files belong to the merge. Conclude it with Commit first.', true);
+    return;
+  }
   const conflicted = new Set((s.conflicts || []).map((c) => c.file));
   const files = [...state.selection]
     .map((k) => k.slice(k.indexOf(':') + 1))
@@ -1731,7 +1743,7 @@ $('changes-list').addEventListener('contextmenu', async (ev) => {
     showChangesDiff();
     await syncStaging(prev);
   }
-  const act = await api.popupChangesMenu(state.selected, state.selection.size);
+  const act = await api.popupChangesMenu(state.selected, state.selection.size, !!(state.lastStatus && state.lastStatus.merging));
   if (act === 'commit') {
     if (!$('btn-commit').disabled) $('btn-commit').click();
   } else if (act === 'revert') {
