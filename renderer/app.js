@@ -1098,7 +1098,7 @@ function renderLog() {
       if (act === 'paste') {
         const clip = await api.getCherryClipboard();
         if (!clip) return;
-        const r = await doCherryPick(clip.hash);
+        const r = await doCherryPick(clip.hash, clip.repo);
         if (r && r.ok) {
           setResult(`Cherry-picked ${clip.hash} onto ${state.currentBranch}.`, false);
         }
@@ -1160,9 +1160,11 @@ function renderLog() {
 }
 
 // Cherry-pick a commit onto the checked-out branch and report the result.
-// Used by the behind-panel popup and by "Paste cherry pick".
-async function doCherryPick(hash) {
-  const r = await api.cherryPick(state.selected, hash);
+// Used by the behind-panel popup and by "Paste cherry pick". With a source
+// repo (a sha copied from another repo), the commit is fetched from that
+// repo's remote first when it is missing locally.
+async function doCherryPick(hash, sourceRepo) {
+  const r = await api.cherryPick(state.selected, hash, sourceRepo || null);
   if (r.ok) {
     await Promise.all([refreshStatus(), refreshCounts()]);
     await applyHistoryMode(); // in behind mode the commit is now in both branches

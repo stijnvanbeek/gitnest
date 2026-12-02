@@ -39,7 +39,7 @@ contextBridge.exposeInMainWorld('gitnest', {
   revert: (repo, paths) => ipcRenderer.invoke('repo:revert', repo, paths),
   revertCommit: (repo, hash) => ipcRenderer.invoke('repo:revertcommit', repo, hash),
   undoLastCommit: (repo) => ipcRenderer.invoke('repo:undolastcommit', repo),
-  cherryPick: (repo, hash) => ipcRenderer.invoke('repo:cherrypick', repo, hash),
+  cherryPick: (repo, hash, sourceRepo) => ipcRenderer.invoke('repo:cherrypick', repo, hash, sourceRepo),
   stashList: (repo) => ipcRenderer.invoke('repo:stashlist', repo),
   stash: (repo, paths) => ipcRenderer.invoke('repo:stash', repo, paths),
   stashPop: (repo) => ipcRenderer.invoke('repo:stashpop', repo),

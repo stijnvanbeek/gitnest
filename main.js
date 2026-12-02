@@ -253,7 +253,7 @@ function registerHandlers() {
   ipcMain.handle('repo:revert', (e, repo, paths) => git.revert(repo, paths));
   ipcMain.handle('repo:revertcommit', (e, repo, hash) => git.revertCommit(repo, hash));
   ipcMain.handle('repo:undolastcommit', (e, repo) => git.undoLastCommit(repo));
-  ipcMain.handle('repo:cherrypick', (e, repo, hash) => git.cherryPick(repo, hash));
+  ipcMain.handle('repo:cherrypick', (e, repo, hash, sourceRepo) => git.cherryPick(repo, hash, sourceRepo || null));
   ipcMain.handle('repo:stashlist', (e, repo) => git.stashList(repo));
   ipcMain.handle('repo:stash', (e, repo, paths) => git.stash(repo, paths || []));
   ipcMain.handle('repo:stashpop', (e, repo) => git.stashPop(repo));
@@ -270,7 +270,7 @@ function registerHandlers() {
   // elsewhere.
   ipcMain.handle('menu:history', async (e, repo, hash, subject, behind) => {
     const pasteOk = cherryClipboard
-      ? await git.canCherryPick(repo, cherryClipboard.hash) : false;
+      ? await git.canCherryPick(repo, cherryClipboard.hash, cherryClipboard.repo) : false;
     // Undo commit: only the last commit, only while unpushed
     let undoOk = false;
     if (!behind) {
