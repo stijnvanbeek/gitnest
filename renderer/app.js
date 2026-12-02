@@ -354,7 +354,9 @@ async function showCommitDiff(c) {
 // A file picked in the repository tree: its history in the top half of the
 // history pane, its working-tree diff in the bottom half.
 async function selectFile(repoPath, relPath) {
-  if (state.selected !== repoPath) return;
+  // The file list can be opened without the repo being selected (the repo
+  // icon toggles it); picking a file there selects that repo first.
+  if (state.selected !== repoPath) await selectRepo(repoPath);
   state.selectedFile = relPath;
   state.selectedCommit = null;
   state.behindBranch = null; // a file pick always shows the file's own history
@@ -435,7 +437,7 @@ function renderFileTree(container, node, repoPath, prefix, depth) {
     row.style.paddingLeft = `${8 + depth * 14}px`;
     const isOpen = state.expanded.has(key);
     row.innerHTML = `<span class="tree-caret ${isOpen ? 'expanded' : ''}">▶</span>
-      <span class="tree-icon folder-icon">▸</span><span class="repo-name" style="font-weight:500">${esc(dir)}</span>`;
+      <span class="repo-name" style="font-weight:500">${esc(dir)}</span>`;
     row.addEventListener('click', () => {
       if (state.expanded.has(key)) state.expanded.delete(key); else state.expanded.add(key);
       renderTree();
@@ -453,7 +455,7 @@ function renderFileTree(container, node, repoPath, prefix, depth) {
     row.className = 'tree-row';
     row.dataset.file = relPath;
     if (state.selectedFile === relPath) row.classList.add('selected');
-    row.style.paddingLeft = `${8 + depth * 14 + 18}px`;
+    row.style.paddingLeft = `${8 + depth * 14 + 12}px`;
     row.innerHTML = `<span>${esc(file)}</span>`;
     row.addEventListener('click', () => {
       // Same manual double-click detection as the repo rows: the single click
