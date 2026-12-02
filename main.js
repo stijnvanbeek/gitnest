@@ -348,6 +348,25 @@ function registerHandlers() {
     });
   });
 
+  ipcMain.handle('repo:resolveconflict', (e, repo, file, side) => git.resolveConflict(repo, file, side));
+
+  // Right-click on a conflicted change: resolve by taking one branch's
+  // contents, or open the file in the editor for manual resolution.
+  ipcMain.handle('menu:conflict', async (e, repo, file) => {
+    const names = await git.mergeBranchNames(repo);
+    return await new Promise((resolve) => {
+      let picked = null;
+      const menu = Menu.buildFromTemplate([
+        { label: `Take contents from ${names.ours} (ours)`, click: () => { picked = 'ours'; } },
+        { label: `Take contents from ${names.theirs} (theirs)`, click: () => { picked = 'theirs'; } },
+        { type: 'separator' },
+        { label: 'Resolve manually in editor', click: () => { picked = 'manual'; } },
+      ]);
+      menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
+      menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
+    });
+  });
+
   ipcMain.handle('repo:openineditor', (e, repo, relPath) => openInEditor(repo, relPath));
 
   ipcMain.handle('repos:scan', async () => {

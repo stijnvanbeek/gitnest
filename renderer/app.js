@@ -1734,6 +1734,19 @@ $('changes-list').addEventListener('contextmenu', async (ev) => {
   ev.preventDefault();
   if (!state.selected) return;
   const row = ev.target.closest('.change-row');
+  // A conflicted file gets its own menu: resolve by taking one branch's
+  // contents, or open it in the editor for manual resolution.
+  if (row && row.dataset.key.startsWith('conflicts:')) {
+    const file = row.dataset.key.slice('conflicts:'.length);
+    const act = await api.popupConflictMenu(state.selected, file);
+    if (act === 'ours' || act === 'theirs') {
+      const r = await runAction('Resolve', () => api.resolveConflict(state.selected, file, act));
+      if (r && r.ok) state.selection.delete(row.dataset.key);
+    } else if (act === 'manual') {
+      openInEditor(state.selected, file);
+    }
+    return;
+  }
   if (row && !state.selection.has(row.dataset.key)) {
     const prev = new Set(state.selection);
     state.selection = new Set([row.dataset.key]);

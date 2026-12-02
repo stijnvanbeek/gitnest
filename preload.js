@@ -49,6 +49,8 @@ contextBridge.exposeInMainWorld('gitnest', {
   getCherryClipboard: () => ipcRenderer.invoke('cherry:clipboard'),
   popupChangesMenu: (repo, n, merging) => ipcRenderer.invoke('menu:changes', repo, n, merging),
   openInEditor: (repo, relPath) => ipcRenderer.invoke('repo:openineditor', repo, relPath),
+  resolveConflict: (repo, file, side) => ipcRenderer.invoke('repo:resolveconflict', repo, file, side),
+  popupConflictMenu: (repo, file) => ipcRenderer.invoke('menu:conflict', repo, file),
   getOpLog: () => ipcRenderer.invoke('git:oplog'),
   onOp: (cb) => ipcRenderer.on('git:op', (e, entry) => cb(entry)),
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
