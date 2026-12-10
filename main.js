@@ -369,6 +369,18 @@ function registerHandlers() {
 
   ipcMain.handle('repo:openineditor', (e, repo, relPath) => openInEditor(repo, relPath));
 
+  ipcMain.handle('menu:diff', async (e) => {
+    return await new Promise((resolve) => {
+      let picked = null;
+      const menu = Menu.buildFromTemplate([
+        { label: 'Diff as is', click: () => { picked = 'asis'; } },
+        { label: 'Whole file(s) with changes', click: () => { picked = 'full'; } },
+      ]);
+      menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
+      menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
+    });
+  });
+
   ipcMain.handle('repos:scan', async () => {
     const cfg = await readConfig();
     return buildTree(cfg.roots, cfg.excluded || []);
@@ -399,9 +411,9 @@ function registerHandlers() {
   ipcMain.handle('repo:unpushed', (e, repo) => git.unpushedHashes(repo));
   ipcMain.handle('repo:logrange', (e, repo, range) => git.logRange(repo, range));
   ipcMain.handle('repo:show', (e, repo, hash) => git.show(repo, hash));
-  ipcMain.handle('repo:diff', (e, repo, paths, cached) => git.diff(repo, paths, cached));
-  ipcMain.handle('repo:commitdiff', (e, repo, hash, paths) => git.commitDiff(repo, hash, paths || []));
-  ipcMain.handle('repo:branchdiff', (e, repo, from, to) => git.branchDiff(repo, from, to));
+  ipcMain.handle('repo:diff', (e, repo, paths, cached, full) => git.diff(repo, paths, cached, full));
+  ipcMain.handle('repo:commitdiff', (e, repo, hash, paths, full) => git.commitDiff(repo, hash, paths || [], full));
+  ipcMain.handle('repo:branchdiff', (e, repo, from, to, full) => git.branchDiff(repo, from, to, full));
 }
 
 function createWindow() {

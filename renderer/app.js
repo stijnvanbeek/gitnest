@@ -28,6 +28,7 @@ const state = {
   lastRepoClick: null, // {path, time} for double-click detection that survives tree re-renders
   lastFileClick: null, // {repoPath, relPath, time} for double-click detection on tree file rows
   changeCursor: null,  // row key the arrow keys move through the changes list
+  diffFull: false,     // diff panel: whole file(s) with changes instead of hunks only
 };
 
 const $ = (id) => document.getElementById(id);
@@ -357,11 +358,11 @@ async function showChangesDiff() {
 
   const parts = [];
   if (staged.length) {
-    const r = await api.diff(state.selected, staged, true);
+    const r = await api.diff(state.selected, staged, true, state.diffFull);
     parts.push(r.error ? `error: ${r.error}` : r.text);
   }
   if (unstaged.length) {
-    const r = await api.diff(state.selected, unstaged, false);
+    const r = await api.diff(state.selected, unstaged, false, state.diffFull);
     if (r.error) parts.push(`error: ${r.error}`);
     else {
       parts.push(r.text);
@@ -381,7 +382,7 @@ async function showCommitDiff(c) {
   const paths = state.selectedFile ? [state.selectedFile] : [];
   const scope = state.selectedFile ? ` (${state.selectedFile})` : '';
   setDiff(`${c.hash} ${c.subject}${scope}`, 'Loading…');
-  const r = await api.commitDiff(state.selected, c.hash, paths);
+  const r = await api.commitDiff(state.selected, c.hash, paths, state.diffFull);
   setDiff(`${c.hash} ${c.subject}${scope}`, r.error ? `error: ${r.error}` : (r.text || '(empty commit)'));
 }
 
@@ -1532,7 +1533,7 @@ async function applyHistoryMode() {
   // Show the full diff the compared branch would bring into the current one
   // (three-dot: the changes on the picked side since the merge base).
   setDiff(`Diff ${state.currentBranch}...${picked}`, 'Loading…');
-  const dr = await api.branchDiff(state.selected, state.currentBranch, picked);
+  const dr = await api.branchDiff(state.selected, state.currentBranch, picked, state.diffFull);
   if (state.behindBranch !== picked) return; // selection changed while fetching
   setDiff(`Diff ${state.currentBranch}...${picked}`,
     dr.error ? `error: ${dr.error}` : (dr.text || '(no differences)'));
@@ -1958,6 +1959,27 @@ function showTreeHint() {
     'Click "Add Repository…" above and pick your main repo (e.g. nap). ' +
     'Nested repos inside it are found automatically.</div>';
 }
+
+// Right-click popup on the diff pane: switch between hunks only ("as is")
+// and whole file(s) with the changed lines marked in the same +/- layout.
+// Only offered when a diff is shown, not the whole-file content view.
+$('diff-pane').addEventListener('contextmenu', async (ev) => {
+  ev.preventDefault();
+  const isDiff = !!state.selectedCommit || !!state.behindBranch
+    || (!!state.selected && !state.selectedFile);
+  if (!isDiff) return;
+  const act = await api.popupDiffMenu();
+  if (act !== 'asis' && act !== 'full') return;
+  if ((act === 'full') === state.diffFull) return;
+  state.diffFull = act === 'full';
+  if (state.behindBranch) { applyHistoryMode(); return; }
+  if (state.selectedCommit) {
+    const c = state.log.find((x) => x.hash === state.selectedCommit);
+    if (c) showCommitDiff(c);
+    return;
+  }
+  showChangesDiff();
+});
 
 (async function init() {
   setupSplitters();
