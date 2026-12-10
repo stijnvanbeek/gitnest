@@ -373,7 +373,7 @@ function registerHandlers() {
     return await new Promise((resolve) => {
       let picked = null;
       const menu = Menu.buildFromTemplate([
-        { label: 'Diff as is', click: () => { picked = 'asis'; } },
+        { label: 'Changes only', click: () => { picked = 'asis'; } },
         { label: 'Whole file(s) with changes', click: () => { picked = 'full'; } },
       ]);
       menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
