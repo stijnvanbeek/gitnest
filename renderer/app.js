@@ -322,6 +322,7 @@ function setDiff(header, text) {
     + maxTextWidth(['+'], out.querySelector('.diff-sign'));
   out.style.setProperty('--diff-row-w',
     `${Math.ceil(maxTextWidth(lines, out.querySelector('.diff-code')) + gutterW) + 14}px`);
+  renderDiffRuler(lines);
   out.scrollTop = outTop;
   out.scrollLeft = outLeft;
 }
@@ -329,6 +330,26 @@ function setDiff(header, text) {
 function clearDiff(header) {
   $('diff-header').textContent = header;
   $('diff-output').textContent = '';
+  $('diff-ruler').hidden = true;
+}
+
+// Overview ruler beside the scrollbar: when the whole file is shown, one tick
+// per added/removed line, at the vertical position of its row (rows have a
+// fixed height, so the fraction of the line count is exact).
+function renderDiffRuler(lines) {
+  const ruler = $('diff-ruler');
+  ruler.innerHTML = '';
+  if (!state.diffFull) { ruler.hidden = true; return; }
+  const marks = [];
+  lines.forEach((l, i) => {
+    if (l.startsWith('+')) marks.push({ i, cls: 'add' });
+    else if (l.startsWith('-')) marks.push({ i, cls: 'del' });
+  });
+  if (!marks.length) { ruler.hidden = true; return; }
+  const denom = Math.max(lines.length - 1, 1);
+  ruler.innerHTML = marks.map((m) =>
+    `<div class="diff-ruler-mark ${m.cls}" style="top:${(m.i / denom) * 100}%"></div>`).join('');
+  ruler.hidden = false;
 }
 
 // Diff of the selected change files. Staged files diff against HEAD (--cached),
@@ -435,6 +456,7 @@ function setFileContent(header, text, lang) {
   const gutterW = maxTextWidth(['00000000'], out.querySelector('.diff-no')) + 21;
   out.style.setProperty('--diff-row-w',
     `${Math.ceil(maxTextWidth(lines, out.querySelector('.diff-code')) + gutterW) + 14}px`);
+  $('diff-ruler').hidden = true;
   out.scrollTop = outTop;
   out.scrollLeft = outLeft;
 }

@@ -519,7 +519,28 @@ section:focus { outline: none; }
   min-height: 0;
   min-width: 0;
   background: var(--bg-alt);
+  position: relative;
 }
+/* Overview ruler beside the scrollbar: one tick per added/removed line when
+   the whole file is shown, positioned proportionally to its row. */
+#diff-ruler {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 10px; /* left of the 10px scrollbar */
+  width: 6px;
+  z-index: 5;
+  pointer-events: none;
+}
+#diff-ruler .diff-ruler-mark {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  height: 2px;
+  border-radius: 1px;
+}
+#diff-ruler .diff-ruler-mark.add { background: var(--green); }
+#diff-ruler .diff-ruler-mark.del { background: var(--red); }
 #diff-header {
   padding: 5px 12px;
   font-size: 11px;
