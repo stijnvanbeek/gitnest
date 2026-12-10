@@ -347,8 +347,14 @@ function renderDiffRuler(lines) {
   });
   if (!marks.length) { ruler.hidden = true; return; }
   const denom = Math.max(lines.length - 1, 1);
-  ruler.innerHTML = marks.map((m) =>
-    `<div class="diff-ruler-mark ${m.cls}" style="top:${(m.i / denom) * 100}%"></div>`).join('');
+  // The CSP (style-src 'self', no 'unsafe-inline') drops style attributes
+  // written through innerHTML, so the position goes through CSSOM instead.
+  for (const m of marks) {
+    const el = document.createElement('div');
+    el.className = `diff-ruler-mark ${m.cls}`;
+    el.style.top = `${(m.i / denom) * 100}%`;
+    ruler.appendChild(el);
+  }
   ruler.hidden = false;
 }
 
