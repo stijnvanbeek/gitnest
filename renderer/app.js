@@ -1246,14 +1246,28 @@ function renderLog() {
 async function doCherryPick(hash, sourceRepo) {
   const r = await api.cherryPick(state.selected, hash, sourceRepo || null);
   if (r.ok) {
+    const applied = (r.applied || []).length;
+    const skipped = (r.skipped || []).length;
+    const parts = [];
+    if (applied) parts.push(`Cherry-picked ${applied} commit(s)`);
+    if (skipped) parts.push(`skipped ${skipped} already on this branch`);
+    setResult(parts.join(', ') + '.');
     await Promise.all([refreshStatus(), refreshCounts()]);
     await applyHistoryMode(); // in behind mode the commit is now in both branches
   } else if (r.conflicted) {
-    setResult(`Cherry-pick has conflicts. Conflicted files are marked with "!" in the changes list.\n${r.output || r.error}`, true);
+    const before = batchNote(r);
+    setResult(`Cherry-pick has conflicts${before}. Conflicted files are marked with "!" in the changes list.\n${r.output || r.error}`, true);
   } else {
-    setResult(`Cherry-pick failed:\n${r.error || r.output || ''}`, true);
+    setResult(`Cherry-pick failed${batchNote(r)}:\n${r.error || r.output || ''}`, true);
   }
   return r;
+}
+
+// "(N applied, M skipped)" for a cherry-pick that stopped partway.
+function batchNote(r) {
+  const a = (r.applied || []).length;
+  const s = (r.skipped || []).length;
+  return (a || s) ? ` (${a} applied, ${s} skipped)` : '';
 }
 
 // ---------- global refresh ----------
