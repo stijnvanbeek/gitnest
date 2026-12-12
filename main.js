@@ -44,8 +44,9 @@ function killOtherInstances() {
 }
 killOtherInstances();
 
-// Last commit copied with "Copy cherry pick" in the history popup: its repo,
-// sha and time. "Paste cherry pick" uses it in any repo that has the commit.
+// Last commits copied with "Copy cherry pick" in the history popup: their
+// repo, shas (oldest first) and time. "Paste cherry pick" uses them in any
+// repo that has the commits.
 let cherryClipboard = null;
 
 function configPath() {
@@ -268,9 +269,23 @@ function registerHandlers() {
   // only for the last commit while it is unpushed. Resolves to 'revert',
   // 'undo', 'cherry', 'copy', 'paste' or null when dismissed by clicking
   // elsewhere.
-  ipcMain.handle('menu:history', async (e, repo, hash, subject, behind) => {
-    const pasteOk = cherryClipboard
-      ? await git.canCherryPick(repo, cherryClipboard.hash, cherryClipboard.repo) : false;
+  // multiCount > 1: several commits are selected, so the menu offers only
+  // "Copy cherry pick" (pasting a batch happens from a single-commit popup).
+  ipcMain.handle('menu:history', async (e, repo, hash, subject, behind, multiCount) => {
+    const clipHashes = cherryClipboard ? cherryClipboard.hashes : null;
+    const pasteOk = clipHashes
+      ? await git.canCherryPick(repo, clipHashes, cherryClipboard.repo) : false;
+    let picked = null;
+    if (multiCount > 1) {
+      const menu = Menu.buildFromTemplate([{
+        label: `Copy cherry pick (${multiCount} commits)`,
+        click: () => { picked = 'copy'; },
+      }]);
+      return await new Promise((resolve) => {
+        menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
+        menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
+      });
+    }
     // Undo commit: only the last commit, only while unpushed
     let undoOk = false;
     if (!behind) {
@@ -278,7 +293,6 @@ function registerHandlers() {
       undoOk = head.ok && head.stdout.trim() === hash
         && (await git.unpushedHashes(repo)).includes(hash);
     }
-    let picked = null;
     const template = [];
     if (behind) {
       template.push({
@@ -303,7 +317,7 @@ function registerHandlers() {
         click: () => { picked = 'copy'; },
       },
       {
-        label: `Paste cherry pick${cherryClipboard ? ` (${cherryClipboard.hash.slice(0, 8)})` : ''}`,
+        label: `Paste cherry pick${clipHashes ? ` (${clipHashes[0].slice(0, 8)}${clipHashes.length > 1 ? ` +${clipHashes.length - 1} more` : ''})` : ''}`,
         enabled: pasteOk,
         click: () => { picked = 'paste'; },
       },
@@ -315,11 +329,12 @@ function registerHandlers() {
     });
   });
 
-  // "Copy cherry pick": remember the commit for "Paste cherry pick" in any
-  // repo and put the sha on the system clipboard.
-  ipcMain.handle('cherry:copy', (e, repo, hash) => {
-    cherryClipboard = { repo, hash, time: Date.now() };
-    clipboard.writeText(hash);
+  // "Copy cherry pick": remember the commits for "Paste cherry pick" in any
+  // repo and put their shas on the system clipboard (oldest first).
+  ipcMain.handle('cherry:copy', (e, repo, hashes) => {
+    const list = Array.isArray(hashes) ? hashes : [hashes];
+    cherryClipboard = { repo, hashes: list, hash: list[0], time: Date.now() };
+    clipboard.writeText(list.join(' '));
     return true;
   });
   ipcMain.handle('cherry:clipboard', () => cherryClipboard);

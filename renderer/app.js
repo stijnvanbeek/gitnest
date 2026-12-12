@@ -10,6 +10,8 @@ const state = {
   fileTrees: {},       // repoPath -> built file tree
   log: [],
   selectedCommit: null,
+  selectedCommits: new Set(), // multi-select in the history (mod/shift click)
+  logAnchor: null,            // anchor commit for shift-click ranges
   selectedFile: null,  // repo-relative path of the file selected in the tree
   currentBranch: null, // checked-out branch of the selected repo
   behindBranch: null,  // branch picked in the dropdown when the pane shows behind-commits
@@ -368,6 +370,8 @@ async function showChangesDiff() {
     return;
   }
   state.selectedCommit = null;
+  state.selectedCommits.clear();
+  state.logAnchor = null;
   highlightLogSelection();
 
   const staged = [];
@@ -421,6 +425,8 @@ async function selectFile(repoPath, relPath) {
   if (state.selected !== repoPath) await selectRepo(repoPath);
   state.selectedFile = relPath;
   state.selectedCommit = null;
+  state.selectedCommits.clear();
+  state.logAnchor = null;
   state.behindBranch = null; // a file pick always shows the file's own history
   state.logError = null;
   applySelectionHighlight();
@@ -714,8 +720,17 @@ async function loadFileTree(repoPath) {
 
 function highlightLogSelection() {
   for (const el of document.querySelectorAll('.log-row')) {
-    el.classList.toggle('selected', el.dataset.hash === state.selectedCommit);
+    el.classList.toggle('selected', state.selectedCommits.has(el.dataset.hash));
   }
+}
+
+// The selected commits, oldest first: git cherry-pick applies them in
+// argument order, and state.log is newest first.
+function orderedLogSelection() {
+  const order = new Map((state.log || []).map((c, i) => [c.hash, i]));
+  const arr = [...state.selectedCommits].filter((h) => order.has(h));
+  arr.sort((a, b) => order.get(b) - order.get(a));
+  return arr;
 }
 
 // Keep selection sticky across a refresh: a key that vanished (e.g. the file
@@ -1043,6 +1058,10 @@ async function refreshLog() {
   if (state.selectedCommit && !state.log.some((c) => c.hash === state.selectedCommit)) {
     state.selectedCommit = null;
   }
+  for (const h of state.selectedCommits) {
+    if (!state.log.some((c) => c.hash === h)) state.selectedCommits.delete(h);
+  }
+  if (!state.selectedCommits.size && state.selectedCommit) state.selectedCommits.add(state.selectedCommit);
   // The log is uncapped and can be thousands of rows: when nothing changed,
   // skip the rebuild so the 5-second refresh stays cheap (large logs only —
   // small ones keep re-rendering so their relative dates stay fresh). The
@@ -1089,6 +1108,7 @@ function renderLog() {
   // the first chunk paints immediately so selecting a large repo feels
   // instant, the rest is appended in background slices. A newer render
   // supersedes an in-flight one through the generation token.
+  state.shownLog = shown;
   const CHUNK = 500;
   let i = 0;
   const renderChunk = () => {
@@ -1100,36 +1120,67 @@ function renderLog() {
     const row = document.createElement('div');
     row.className = 'log-row';
     row.dataset.hash = c.hash;
-    if (state.selectedCommit === c.hash) row.classList.add('selected');
+    if (state.selectedCommits.has(c.hash)) row.classList.add('selected');
     const tagBadges = (c.tags || []).map((t) => `<span class="tag-badge">${esc(t)}</span>`).join('');
     const unpushed = !state.behindBranch && state.unpushed.has(c.hash)
       ? '<span class="unpushed-arrow" title="Not pushed yet">↑</span>' : '';
     row.innerHTML = `
       <div class="subject">${tagBadges}${esc(c.subject)}</div>
       <div class="meta"><span class="hash">${esc(c.hash)}</span> · ${esc(c.author)} · ${esc(relDate(c.date))}</div>${unpushed}`;
-    row.addEventListener('click', () => {
+    row.addEventListener('click', (ev) => {
+      if (ev.metaKey || ev.ctrlKey) {
+        // mod-click toggles the commit in the multi-selection; the diff pane
+        // only follows when the selection is back down to one commit
+        if (state.selectedCommits.has(c.hash)) state.selectedCommits.delete(c.hash);
+        else state.selectedCommits.add(c.hash);
+        if (!state.selectedCommits.size) state.selectedCommits.add(c.hash);
+        state.logAnchor = c.hash;
+        if (state.selectedCommits.size === 1) {
+          state.selectedCommit = [...state.selectedCommits][0];
+          showCommitDiff(c);
+        }
+        highlightLogSelection();
+        return;
+      }
+      if (ev.shiftKey && state.logAnchor) {
+        // shift-click selects the range between the anchor and this commit
+        const idx = (state.shownLog || []).map((x) => x.hash);
+        const a = idx.indexOf(state.logAnchor);
+        const b = idx.indexOf(c.hash);
+        if (a !== -1 && b !== -1) {
+          for (let k = Math.min(a, b); k <= Math.max(a, b); k++) state.selectedCommits.add(idx[k]);
+          highlightLogSelection();
+          return;
+        }
+      }
       state.selectedCommit = c.hash;
+      state.selectedCommits = new Set([c.hash]);
+      state.logAnchor = c.hash;
       highlightLogSelection();
       showCommitDiff(c);
     });
     // right-click popup: revert (normal mode) or cherry-pick (behind mode),
-    // plus copy/paste of a commit for cherry-picking across repos
+    // plus copy/paste of commits for cherry-picking across repos. With
+    // several commits selected the popup offers only "Copy cherry pick".
     row.addEventListener('contextmenu', async (ev) => {
       ev.preventDefault();
       if (!state.selected) return;
-      const act = await api.popupHistoryMenu(state.selected, c.hash, c.subject, !!state.behindBranch);
+      const hashes = orderedLogSelection();
+      const multi = hashes.length > 1;
+      const act = await api.popupHistoryMenu(state.selected, c.hash, c.subject, !!state.behindBranch, hashes.length);
       if (!act) return;
       if (act === 'copy') {
-        await api.copyCherry(state.selected, c.hash);
-        setResult(`Copied ${c.hash} for cherry-pick.`, false);
+        await api.copyCherry(state.selected, hashes);
+        setResult(`Copied ${hashes.length} commit(s) for cherry-pick.`, false);
         return;
       }
+      if (multi) return;
       if (act === 'paste') {
         const clip = await api.getCherryClipboard();
         if (!clip) return;
-        const r = await doCherryPick(clip.hash, clip.repo);
+        const r = await doCherryPick(clip.hashes, clip.repo);
         if (r && r.ok) {
-          setResult(`Cherry-picked ${clip.hash} onto ${state.currentBranch}.`, false);
+          setResult(`Cherry-picked ${clip.hashes.length} commit(s) onto ${state.currentBranch}.`, false);
         }
         return;
       }
@@ -1526,6 +1577,8 @@ async function applyHistoryMode() {
       state.behindBranch = null;
       state.logError = null;
       state.selectedCommit = null;
+      state.selectedCommits.clear();
+      state.logAnchor = null;
       restoreHistoryPane();
     }
     return;
@@ -1533,6 +1586,8 @@ async function applyHistoryMode() {
   state.behindBranch = picked;
   state.logError = null;
   state.selectedCommit = null;
+  state.selectedCommits.clear();
+  state.logAnchor = null;
   state.selectedFile = null;
   renderTree();
   $('history-pane').querySelector('.pane-header').textContent = `Behind ${picked}`;
@@ -1859,6 +1914,8 @@ $('changes-list').addEventListener('contextmenu', async (ev) => {
 async function selectRepo(repoPath) {
   state.selected = repoPath;
   state.selectedCommit = null;
+  state.selectedCommits.clear();
+  state.logAnchor = null;
   state.selectedFile = null;
   state.behindBranch = null;
   state.currentBranch = null;
