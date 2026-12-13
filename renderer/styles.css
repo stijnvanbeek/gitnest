@@ -528,9 +528,9 @@ section:focus { outline: none; }
   top: 0;
   bottom: 0;
   right: 10px; /* left of the 10px scrollbar */
-  width: 6px;
+  width: 10px; /* wide enough to click and drag comfortably */
   z-index: 5;
-  pointer-events: none;
+  cursor: pointer;
 }
 #diff-ruler .diff-ruler-mark {
   position: absolute;

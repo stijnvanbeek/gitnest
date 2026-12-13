@@ -360,6 +360,24 @@ function renderDiffRuler(lines) {
   ruler.hidden = false;
 }
 
+// Clicking or dragging the ruler scrolls the diff like a fast scrollbar: the
+// clicked position maps to the same fraction of the scrollable content, so a
+// tick under the cursor ends up at that same height in the pane.
+function wireDiffRuler() {
+  const ruler = $('diff-ruler');
+  const out = $('diff-output');
+  let dragging = false;
+  const jump = (ev) => {
+    const r = ruler.getBoundingClientRect();
+    if (!r.height) return;
+    const f = Math.min(Math.max((ev.clientY - r.top) / r.height, 0), 1);
+    out.scrollTop = f * (out.scrollHeight - out.clientHeight);
+  };
+  ruler.addEventListener('mousedown', (ev) => { dragging = true; jump(ev); ev.preventDefault(); });
+  window.addEventListener('mousemove', (ev) => { if (dragging) jump(ev); });
+  window.addEventListener('mouseup', () => { dragging = false; });
+}
+
 // Diff of the selected change files. Staged files diff against HEAD (--cached),
 // the rest against the index; untracked files show a note (git diff skips them).
 async function showChangesDiff() {
@@ -2083,6 +2101,7 @@ $('diff-pane').addEventListener('contextmenu', async (ev) => {
 (async function init() {
   setupSplitters();
   initOpLog();
+  wireDiffRuler();
   const cfg = await api.getConfig();
   if (cfg && cfg.roots && cfg.roots.length) {
     await fullRefresh({ keepSelection: false });
