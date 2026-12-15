@@ -150,6 +150,17 @@ const HIGHLIGHT_LANGS = {
       'return', 'try', 'while', 'with', 'yield',
     ],
   },
+  sh: {
+    comment: '#[^\\n]*', // shell comments run from # to end of line
+    preproc: false,
+    keywords: [
+      'if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until', 'do',
+      'done', 'case', 'esac', 'in', 'function', 'select', 'time', 'break',
+      'continue', 'return', 'exit', 'local', 'export', 'readonly', 'set',
+      'unset', 'shift', 'trap', 'eval', 'exec', 'source', 'alias', 'cd',
+      'echo', 'printf', 'read', 'test', 'true', 'false',
+    ],
+  },
 };
 const TOKEN_RES = {}; // lang -> { re, classes }, built on first use
 function tokenRe(lang) {
@@ -257,6 +268,8 @@ function langForPath(p) {
   if (/\.json$/i.test(p)) return 'json';
   if (/(?:^|\/)CMakeLists\.txt$/i.test(p) || /\.cmake$/i.test(p)) return 'cmake';
   if (/\.(?:py|pyw|pyi)$/i.test(p)) return 'python';
+  if (/\.(?:sh|bash)$/i.test(p) || /(?:^|\/)\.bashrc$/i.test(p) || /(?:^|\/)\.bash_profile$/i.test(p)
+    || /(?:^|\/)\.profile$/i.test(p) || /(?:^|\/)\.zshrc$/i.test(p)) return 'sh';
   return null;
 }
 
