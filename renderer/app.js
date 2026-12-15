@@ -1,4 +1,6 @@
 'use strict';
+import { esc, highlightCode, langForPath } from './highlight.js';
+
 const api = window.gitnest;
 
 const state = {
@@ -22,13 +24,15 @@ const state = {
   logSig: null,        // hash signature of the rendered log, to skip redundant rebuilds
   logCache: new Map(), // repoPath -> { entries, truncated, total, sig }: instant history on reselect
   logQuery: '',        // history search text; filters the rows in the log list
+  shownLog: [],        // the log entries currently displayed (after filtering)
+  logIndex: new Map(), // hash -> index in shownLog, for shift-click ranges
   unpushed: new Set(), // short hashes of commits the push target does not have yet
   selection: new Set(),// change keys: "staged:<file>" | "unstaged:<file>" | "untracked:<file>"
   anchor: null,        // last clicked key, for shift-range selection
   rowOrder: [],        // keys in display order, for shift-range selection
   lastStatus: null,    // last status result, to know which files are untracked
-  lastRepoClick: null, // {path, time} for double-click detection that survives tree re-renders
-  lastFileClick: null, // {repoPath, relPath, time} for double-click detection on tree file rows
+  lastRepoClick: { value: null }, // double-click detection slot on repo rows (see markClick)
+  lastFileClick: { value: null }, // double-click detection slot on tree file rows
   changeCursor: null,  // row key the arrow keys move through the changes list
   diffFull: false,     // diff panel: whole file(s) with changes instead of hunks only
 };
@@ -46,12 +50,6 @@ function relDate(iso) {
   if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
   if (s < 86400 * 30) return `${Math.floor(s / 86400)}d ago`;
   return d.toISOString().slice(0, 10);
-}
-
-function esc(s) {
-  const div = document.createElement('div');
-  div.textContent = s == null ? '' : String(s);
-  return div.innerHTML;
 }
 
 function collectRepoPaths(nodes, out) {
@@ -78,250 +76,78 @@ function setResult(text, isError) {
   el.className = isError ? 'error' : 'ok';
 }
 
+// Manual double-click detection: the tree re-renders between the two clicks
+// (which replaces the row), so the browser's dblclick event never arrives.
+// Records the identity of the last click in `slot` and reports whether this
+// click is the second one on the same identity within DBLCLICK_MS.
+const DBLCLICK_MS = 500;
+function markClick(slot, identity) {
+  const now = Date.now();
+  const prev = slot.value;
+  const second = !!(prev && prev.identity === identity && now - prev.time < DBLCLICK_MS);
+  slot.value = second ? null : { identity, time: now };
+  return second;
+}
+
 // ---------- diff pane ----------
-
-// Minimal syntax highlighters for the diff pane: comments, strings,
-// preprocessor lines, keywords and numbers. Tokenizes the raw text and escapes
-// each piece, so no HTML can sneak in through the diff content.
-const HIGHLIGHT_LANGS = {
-  cpp: {
-    preproc: true,
-    keywords: [
-      'alignas', 'alignof', 'and', 'asm', 'auto', 'bool', 'break', 'case', 'catch',
-      'char', 'class', 'const', 'constexpr', 'const_cast', 'continue', 'decltype',
-      'default', 'delete', 'do', 'double', 'dynamic_cast', 'else', 'enum',
-      'explicit', 'export', 'extern', 'false', 'float', 'for', 'friend', 'goto',
-      'if', 'inline', 'int', 'long', 'mutable', 'namespace', 'new', 'noexcept',
-      'not', 'nullptr', 'operator', 'or', 'override', 'private', 'protected',
-      'public', 'register', 'return', 'short', 'signed', 'sizeof', 'static',
-      'static_assert', 'static_cast', 'struct', 'switch', 'template', 'this',
-      'throw', 'true', 'try', 'typedef', 'typeid', 'typename', 'union', 'unsigned',
-      'using', 'virtual', 'void', 'volatile', 'while',
-    ],
-  },
-  chai: {
-    preproc: false,
-    keywords: [
-      'fun', 'def', 'var', 'auto', 'const', 'global', 'attr', 'if', 'else',
-      'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue',
-      'try', 'catch', 'return', 'this', 'true', 'false', 'and', 'or', 'not',
-    ],
-  },
-  glsl: {
-    preproc: true,
-    keywords: [
-      'precision', 'highp', 'mediump', 'lowp', 'uniform', 'attribute', 'varying',
-      'buffer', 'shared', 'layout', 'centroid', 'flat', 'smooth', 'noperspective',
-      'patch', 'sample', 'subroutine', 'in', 'out', 'inout', 'void', 'bool',
-      'int', 'uint', 'float', 'double', 'vec2', 'vec3', 'vec4', 'ivec2', 'ivec3',
-      'ivec4', 'uvec2', 'uvec3', 'uvec4', 'bvec2', 'bvec3', 'bvec4', 'dvec2',
-      'dvec3', 'dvec4', 'mat2', 'mat3', 'mat4', 'dmat2', 'dmat3', 'dmat4',
-      'sampler1D', 'sampler2D', 'sampler3D', 'samplerCube', 'sampler2DShadow',
-      'samplerCubeShadow', 'sampler2DArray', 'sampler1DShadow', 'image1D',
-      'image2D', 'image3D', 'discard', 'struct', 'true', 'false', 'if', 'else',
-      'for', 'while', 'do', 'switch', 'case', 'default', 'break', 'continue',
-      'return', 'const',
-    ],
-  },
-  json: {
-    comment: null, // JSON has no comments
-    key: true, // "name": strings followed by ':' are object keys
-    preproc: false,
-    keywords: ['true', 'false', 'null'],
-  },
-  cmake: {
-    comment: '#[^\\n]*', // CMake comments run from # to end of line
-    preproc: false,
-    keywords: [
-      'if', 'elseif', 'else', 'endif', 'foreach', 'endforeach', 'while',
-      'endwhile', 'function', 'endfunction', 'macro', 'endmacro', 'break',
-      'continue', 'return', 'set', 'unset', 'option', 'include', 'project',
-    ],
-  },
-  python: {
-    comment: '#[^\\n]*', // Python comments run from # to end of line
-    triple: true, // """ and ''' strings can span lines
-    preproc: false,
-    keywords: [
-      'False', 'None', 'True', 'and', 'as', 'assert', 'async', 'await',
-      'break', 'case', 'class', 'continue', 'def', 'del', 'elif', 'else',
-      'except', 'finally', 'for', 'from', 'global', 'if', 'import', 'in',
-      'is', 'lambda', 'match', 'nonlocal', 'not', 'or', 'pass', 'raise',
-      'return', 'try', 'while', 'with', 'yield',
-    ],
-  },
-  sh: {
-    comment: '#[^\\n]*', // shell comments run from # to end of line
-    preproc: false,
-    keywords: [
-      'if', 'then', 'elif', 'else', 'fi', 'for', 'while', 'until', 'do',
-      'done', 'case', 'esac', 'in', 'function', 'select', 'time', 'break',
-      'continue', 'return', 'exit', 'local', 'export', 'readonly', 'set',
-      'unset', 'shift', 'trap', 'eval', 'exec', 'source', 'alias', 'cd',
-      'echo', 'printf', 'read', 'test', 'true', 'false',
-    ],
-  },
-};
-const TOKEN_RES = {}; // lang -> { re, classes }, built on first use
-function tokenRe(lang) {
-  if (!TOKEN_RES[lang]) {
-    const spec = HIGHLIGHT_LANGS[lang];
-    // a capture group that can never match keeps the group indices stable
-    const preproc = spec.preproc ? '(^\\s*#\\s*\\w+)' : '((?!))';
-    // comment style per language; the default is C-style // and /* */
-    const comment = spec.comment === undefined
-      ? '(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?\\*\\/|\\/\\*[^\\n]*)' : spec.comment;
-    const classes = []; // class per capture group, in group order
-    let src = '';
-    if (spec.key) { // JSON object key: a string directly followed by ':'
-      src += '("(?:\\\\.|[^"\\\\])*")(?=\\s*:)';
-      classes.push('tok-key');
-    }
-    if (comment) {
-      src += `${src ? '|' : ''}(${comment})`;
-      classes.push('tok-com');
-    }
-    if (spec.triple) { // triple-quoted strings (python): must match before plain strings
-      src += '|("""[\\s\\S]*?"""|"""|\'\'\'[\\s\\S]*?\'\'\'|\'\'\')';
-      classes.push('tok-str');
-    }
-    src += '|("(?:\\\\.|[^"\\\\])*"?|\'(?:\\\\.|[^\'\\\\])*\'?)'; // string / char literal
-    classes.push('tok-str');
-    src += `|${preproc}`;
-    classes.push('tok-pre');
-    src += `|\\b(${spec.keywords.join('|')})\\b`; // keyword
-    classes.push('tok-kw');
-    src += '|\\b(0[xX][0-9a-fA-F\']+|\\d[\\d\']*(?:\\.\\d+)?[fFuUlL]*)\\b'; // number
-    classes.push('tok-num');
-    // function call: an identifier directly followed by "(" (keywords are
-    // matched first, so "if (" stays a keyword)
-    src += '|([A-Za-z_]\\w*)(?=\\s*\\()';
-    classes.push('tok-fn');
-    src += '|\\b([A-Z][A-Z0-9_]{2,})\\b'; // SCREAMING_CASE constant / macro
-    classes.push('tok-const');
-    src += '|\\b([A-Z]\\w*|\\w+_t)\\b'; // Capitalized type or *_t typedef
-    classes.push('tok-type');
-    TOKEN_RES[lang] = { re: new RegExp(src, 'g'), classes };
-  }
-  return TOKEN_RES[lang];
-}
-
-// Highlights one diff line. state carries the block-comment state across
-// lines, so a multi-line /* ... */ comment is colored on every line it spans.
-function highlightCode(lang, text, state) {
-  if (!lang) return esc(text);
-  const { re, classes } = tokenRe(lang);
-  let out = '';
-  let rest = text;
-  if (state && state.inStr) {
-    // still inside a triple-quoted string from a previous line: everything up
-    // to the closing delimiter is string, the rest is tokenized normally
-    const end = rest.indexOf(state.inStr);
-    if (end === -1) return `<span class="tok-str">${esc(rest)}</span>`;
-    out += `<span class="tok-str">${esc(rest.slice(0, end + 3))}</span>`;
-    rest = rest.slice(end + 3);
-    state.inStr = null;
-  }
-  if (state && state.inBlock) {
-    // still inside a block comment from a previous line: everything up to the
-    // closing */ is comment, the rest is tokenized normally
-    const end = rest.indexOf('*/');
-    if (end === -1) return `<span class="tok-com">${esc(rest)}</span>`;
-    out += `<span class="tok-com">${esc(rest.slice(0, end + 2))}</span>`;
-    rest = rest.slice(end + 2);
-    state.inBlock = false;
-  }
-  re.lastIndex = 0;
-  let last = 0;
-  let m;
-  while ((m = re.exec(rest))) {
-    out += esc(rest.slice(last, m.index));
-    // the first defined capture group decides the class
-    let gi = 1;
-    while (gi < m.length && m[gi] === undefined) gi++;
-    const cls = classes[gi - 1] || 'tok-type';
-    if (state && cls === 'tok-com' && m[0].startsWith('/*') && !m[0].includes('*/')) {
-      // block comment that does not close on this line: the rest of the line
-      // is comment and the following lines stay inside the comment
-      state.inBlock = true;
-    }
-    if (state && cls === 'tok-str' && (m[0] === '"""' || m[0] === "'''")) {
-      // triple-quote opener that does not close on this line: the rest of the
-      // line and the following lines stay inside the string until the same
-      // delimiter closes it
-      state.inStr = m[0];
-      out += `<span class="tok-str">${esc(rest.slice(m.index))}</span>`;
-      return out;
-    }
-    out += `<span class="${cls}">${esc(m[0])}</span>`;
-    last = m.index + m[0].length;
-    if (re.lastIndex === m.index) re.lastIndex++;
-  }
-  return out + esc(rest.slice(last));
-}
-
-// Which highlighter a diffed file gets, by extension; null stays plain.
-function langForPath(p) {
-  if (/\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx|inl|ipp|tpp)$/i.test(p)) return 'cpp';
-  if (/\.chai$/i.test(p)) return 'chai';
-  if (/\.(?:vert|frag|geom|comp|tesc|tese|glsl|vs|fs)$/i.test(p)) return 'glsl';
-  if (/\.json$/i.test(p)) return 'json';
-  if (/(?:^|\/)CMakeLists\.txt$/i.test(p) || /\.cmake$/i.test(p)) return 'cmake';
-  if (/\.(?:py|pyw|pyi)$/i.test(p)) return 'python';
-  if (/\.(?:sh|bash)$/i.test(p) || /(?:^|\/)\.bashrc$/i.test(p) || /(?:^|\/)\.bash_profile$/i.test(p)
-    || /(?:^|\/)\.profile$/i.test(p) || /(?:^|\/)\.zshrc$/i.test(p)) return 'sh';
-  return null;
-}
-
-function setDiff(header, text) {
+// Renders the diff pane content, shared by both views: unified-diff rows
+// (setDiff) and whole-file content rows (setFileContent). Both need the same
+// scroll save/restore around the innerHTML rebuild, the same row skeleton and
+// the same width measurement; the diff mode adds hunk line-number tracking,
+// +/- signs and per-file highlighter switching.
+function renderPane(header, lines, opts) {
   $('diff-header').textContent = header;
   const out = $('diff-output');
   const outTop = out.scrollTop;
   const outLeft = out.scrollLeft;
-  const lines = String(text).split('\n');
   const hlState = { inBlock: false }; // block-comment state carried across lines
   let oldNo = 0;
   let newNo = 0;
-  let lang = null; // set from the +++ b/<path> header of each file in the diff
-  out.innerHTML = lines.map((l) => {
+  let lang = opts.lang || null; // set from the +++ b/<path> header of each file in the diff
+  out.innerHTML = lines.map((l, idx) => {
     let cls = '';
     let sign = '';
     let code = l;
     let oldTxt = '';
     let newTxt = '';
-    if (l.startsWith('@@')) {
-      const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-      if (m) { oldNo = parseInt(m[1], 10); newNo = parseInt(m[2], 10); }
-      cls = 'dl-hunk';
-      code = '';
-    } else if (l.startsWith('diff --git') || l.startsWith('---') || l.startsWith('index ')) {
-      cls = 'dl-file';
-      code = '';
-      if (l.startsWith('diff --git')) hlState.inBlock = false; // comments don't span files
-    } else if (l.startsWith('+++')) {
-      cls = 'dl-file';
-      // "+++ b/src/foo.cpp" names the file: its extension picks the highlighter
-      const p = l.slice(4);
-      lang = langForPath(p);
-      code = '';
-    } else if (l.startsWith('\\')) {
-      cls = 'dl-file';
-      code = '';
-    } else if (l.startsWith('+')) {
-      cls = 'dl-add';
-      sign = '+';
-      code = l.slice(1);
-      newTxt = newNo++;
-    } else if (l.startsWith('-')) {
-      cls = 'dl-del';
-      sign = '-';
-      code = l.slice(1);
-      oldTxt = oldNo++;
+    if (opts.diff) {
+      if (l.startsWith('@@')) {
+        const m = l.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+        if (m) { oldNo = parseInt(m[1], 10); newNo = parseInt(m[2], 10); }
+        cls = 'dl-hunk';
+        code = '';
+      } else if (l.startsWith('diff --git') || l.startsWith('---') || l.startsWith('index ')) {
+        cls = 'dl-file';
+        code = '';
+        if (l.startsWith('diff --git')) hlState.inBlock = false; // comments don't span files
+      } else if (l.startsWith('+++')) {
+        cls = 'dl-file';
+        // "+++ b/src/foo.cpp" names the file: its extension picks the highlighter
+        lang = langForPath(l.slice(4));
+        code = '';
+      } else if (l.startsWith('\\')) {
+        cls = 'dl-file';
+        code = '';
+      } else if (l.startsWith('+')) {
+        cls = 'dl-add';
+        sign = '+';
+        code = l.slice(1);
+        newTxt = newNo++;
+      } else if (l.startsWith('-')) {
+        cls = 'dl-del';
+        sign = '-';
+        code = l.slice(1);
+        oldTxt = oldNo++;
+      } else {
+        oldTxt = oldNo++;
+        newTxt = newNo++;
+      }
     } else {
-      oldTxt = oldNo++;
-      newTxt = newNo++;
+      oldTxt = idx + 1; // whole-file view: a single line-number column
     }
-    const gutter = `<span class="diff-gutter"><span class="diff-no">${oldTxt}</span><span class="diff-no">${newTxt}</span></span>`;
+    const gutter = opts.diff
+      ? `<span class="diff-gutter"><span class="diff-no">${oldTxt}</span><span class="diff-no">${newTxt}</span></span>`
+      : `<span class="diff-gutter"><span class="diff-no">${oldTxt}</span></span>`;
     const body = cls === 'dl-hunk' || cls === 'dl-file'
       ? esc(l)
       : (lang ? highlightCode(lang, code, hlState) : esc(code));
@@ -330,16 +156,21 @@ function setDiff(header, text) {
     const signSpan = `<span class="diff-sign">${sign}</span>`;
     return `<div class="diff-row ${cls}">${gutter}${signSpan}<span class="diff-code">${body || ' '}</span></div>`;
   }).join('');
-  // Width fallback for the skipped rows (see maxTextWidth): gutter (two 4ch
-  // line numbers + 10px padding + 10px margin + 1px border) plus the sign
-  // cell plus the widest line, plus the output's 12px right padding.
+  // Width fallback for the skipped rows (see maxTextWidth): gutter (4ch line
+  // numbers + 10px padding + 10px margin + 1px border), the sign cell (diff
+  // view only) plus the widest line, plus the output's 12px right padding.
   const gutterW = maxTextWidth(['00000000'], out.querySelector('.diff-no')) + 21
-    + maxTextWidth(['+'], out.querySelector('.diff-sign'));
+    + (opts.diff ? maxTextWidth(['+'], out.querySelector('.diff-sign')) : 0);
   out.style.setProperty('--diff-row-w',
     `${Math.ceil(maxTextWidth(lines, out.querySelector('.diff-code')) + gutterW) + 14}px`);
-  renderDiffRuler(lines);
+  if (opts.diff) renderDiffRuler(lines);
+  else $('diff-ruler').hidden = true;
   out.scrollTop = outTop;
   out.scrollLeft = outLeft;
+}
+
+function setDiff(header, text) {
+  renderPane(header, String(text).split('\n'), { diff: true });
 }
 
 function clearDiff(header) {
@@ -485,23 +316,7 @@ async function showFileContent() {
 }
 
 function setFileContent(header, text, lang) {
-  $('diff-header').textContent = header;
-  const out = $('diff-output');
-  const outTop = out.scrollTop;
-  const outLeft = out.scrollLeft;
-  const lines = String(text).split('\n');
-  const hlState = { inBlock: false };
-  out.innerHTML = lines.map((l, i) => {
-    const body = lang ? highlightCode(lang, l, hlState) : esc(l);
-    const gutter = `<span class="diff-gutter"><span class="diff-no">${i + 1}</span></span>`;
-    return `<div class="diff-row">${gutter}<span class="diff-sign"></span><span class="diff-code">${body || ' '}</span></div>`;
-  }).join('');
-  const gutterW = maxTextWidth(['00000000'], out.querySelector('.diff-no')) + 21;
-  out.style.setProperty('--diff-row-w',
-    `${Math.ceil(maxTextWidth(lines, out.querySelector('.diff-code')) + gutterW) + 14}px`);
-  $('diff-ruler').hidden = true;
-  out.scrollTop = outTop;
-  out.scrollLeft = outLeft;
+  renderPane(header, String(text).split('\n'), { diff: false, lang });
 }
 
 // ---------- file trees ----------
@@ -560,11 +375,7 @@ function renderFileTree(container, node, repoPath, prefix, depth) {
     row.addEventListener('click', () => {
       // Same manual double-click detection as the repo rows: the single click
       // re-renders the tree, so a browser dblclick event would never arrive.
-      const now = Date.now();
-      const last = state.lastFileClick;
-      state.lastFileClick = { repoPath, relPath, time: now };
-      if (last && last.repoPath === repoPath && last.relPath === relPath && now - last.time < 500) {
-        state.lastFileClick = null;
+      if (markClick(state.lastFileClick, `${repoPath}\u0000${relPath}`)) {
         openInEditor(repoPath, relPath);
         return;
       }
@@ -582,10 +393,18 @@ function renderFileTree(container, node, repoPath, prefix, depth) {
 // skipped right after a rebuild, so without a real-width fallback the widest
 // row drops out of scrollWidth and the restored horizontal scroll clamps to 0.
 const textMeasureCtx = document.createElement('canvas').getContext('2d');
+// Setting ctx.font re-parses the font string, which is the expensive part of
+// the per-row measure loops below; cache it per probe element so repeated
+// calls in one rebuild only pay for getComputedStyle.
+let measureFont = { el: null, font: '' };
 function maxTextWidth(texts, probeEl) {
   if (probeEl) {
     const cs = getComputedStyle(probeEl);
-    textMeasureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    const font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+    if (measureFont.el !== probeEl || measureFont.font !== font) {
+      textMeasureCtx.font = font;
+      measureFont = { el: probeEl, font };
+    }
   }
   let w = 0;
   for (const t of texts) {
@@ -664,7 +483,7 @@ function renderTreeNodes(container, nodes, depth) {
       const onCaret = node.isRepo && hasChildren && ev.target.dataset && ev.target.dataset.caret !== undefined;
       if (onCaret) {
         // Single click on the caret: expand/collapse the nested repos only.
-        state.lastRepoClick = null;
+        state.lastRepoClick.value = null;
         if (state.expanded.has(node.path)) state.expanded.delete(node.path); else state.expanded.add(node.path);
         renderTree();
         return;
@@ -673,21 +492,16 @@ function renderTreeNodes(container, nodes, depth) {
       // the reliable way to open it: the double-click below is timing based
       // and misses when a refresh re-renders the tree between the two clicks.
       if (node.isRepo && ev.target.classList && ev.target.classList.contains('tree-icon')) {
-        state.lastRepoClick = null;
+        state.lastRepoClick.value = null;
         toggleRepoFiles(node.path);
         return;
       }
       if (node.isRepo) {
-        // A single click selects the repo. A double-click (detected manually:
-        // the browser dblclick event is unreliable because the first click
-        // selects the repo, which re-renders the tree and replaces the row)
-        // additionally flips the file listing. The second click still lands
-        // on the freshly rendered row, so only state carries across.
-        const now = Date.now();
-        const last = state.lastRepoClick;
-        state.lastRepoClick = { path: node.path, time: now };
-        if (last && last.path === node.path && now - last.time < 500) {
-          state.lastRepoClick = null;
+        // A single click selects the repo. A double-click (detected manually,
+        // see markClick: the browser dblclick event is unreliable because the
+        // first click selects the repo, which re-renders the tree and
+        // replaces the row) additionally flips the file listing.
+        if (markClick(state.lastRepoClick, node.path)) {
           toggleRepoFiles(node.path);
           return;
         }
@@ -696,7 +510,7 @@ function renderTreeNodes(container, nodes, depth) {
         // non-repo root (a plain folder added as a root): selectable like a
         // repo row, so clicking it is never a dead click. Its children, if
         // any, are always shown.
-        state.lastRepoClick = null;
+        state.lastRepoClick.value = null;
         selectRepo(node.path);
       }
     });
@@ -828,17 +642,23 @@ async function syncStaging(prev) {
   }
 }
 
+// A change interaction takes over from a tree-file selection or the behind
+// view: back to repo-wide history. Reports whether it actually switched.
+function leaveFileScope() {
+  if (!state.selectedFile && !state.behindBranch) return false;
+  state.selectedFile = null;
+  state.behindBranch = null;
+  state.logError = null;
+  renderTree();
+  $('history-pane').querySelector('.pane-header').textContent = 'History';
+  refreshLog();
+  return true;
+}
+
 async function onChangeRowClick(key, ev) {
-  if (state.selectedFile || state.behindBranch) {
-    // a change click takes over from a tree-file selection or the behind view:
-    // back to repo-wide history
-    state.selectedFile = null;
-    state.behindBranch = null;
-    state.logError = null;
-    renderTree();
-    $('history-pane').querySelector('.pane-header').textContent = 'History';
-    refreshLog();
-  }
+  // a change click takes over from a tree-file selection or the behind view:
+  // back to repo-wide history
+  leaveFileScope();
   const prev = new Set(state.selection);
   if (ev.shiftKey && state.anchor && state.rowOrder.includes(state.anchor)) {
     const a = state.rowOrder.indexOf(state.anchor);
@@ -914,16 +734,9 @@ function navigateChanges(e) {
   const next = e.key === 'ArrowDown' ? cursor + 1 : cursor - 1;
   if (next < 0 || next >= order.length) return; // stay at the ends
   const key = order[next];
-  if (state.selectedFile || state.behindBranch) {
-    // arrow navigation takes over from a tree-file selection or the behind
-    // view: back to repo-wide history, same as clicking a change row
-    state.selectedFile = null;
-    state.behindBranch = null;
-    state.logError = null;
-    renderTree();
-    $('history-pane').querySelector('.pane-header').textContent = 'History';
-    refreshLog();
-  }
+  // arrow navigation takes over from a tree-file selection or the behind
+  // view: back to repo-wide history, same as clicking a change row
+  leaveFileScope();
   const prev = new Set(state.selection);
   if (e.shiftKey && state.anchor && order.includes(state.anchor)) {
     // extend from the fixed anchor to the new cursor row, like shift+click
@@ -1080,7 +893,7 @@ async function refreshLog() {
   if (!paths.length) {
     state.logCache.set(state.selected, {
       entries: state.log, truncated: state.logTruncated, total: state.logTotal,
-      sig: state.log.map((c) => c.hash).join(','),
+      sig: logFullSig(),
     });
   }
   // A picked commit stays picked across auto-refreshes while it is still in
@@ -1096,20 +909,27 @@ async function refreshLog() {
   // The log is uncapped and can be thousands of rows: when nothing changed,
   // skip the rebuild so the 5-second refresh stays cheap (large logs only —
   // small ones keep re-rendering so their relative dates stay fresh). The
-  // unpushed set is part of the signature: a push does not change the commits
-  // but must still clear the orange arrows.
-  const sig = state.log.map((c) => c.hash).join(',')
-    + '|' + [...state.unpushed].sort().join(',');
-  if (sig === state.logSig && state.log.length > 300) return;
+  // check needs certainty — a mid-list rewrite keeps both ends intact — so
+  // it compares the full hash list, computed just once here. The unpushed
+  // set is part of the signature: a push does not change the commits but
+  // must still clear the orange arrows.
+  if (state.log.length > 300) {
+    const sig = logFullSig();
+    if (sig === state.logSig) return;
+    state.logSig = sig;
+  }
   renderLog();
+}
+
+function logFullSig() {
+  return state.log.map((c) => c.hash).join(',')
+    + '|' + [...state.unpushed].sort().join(',');
 }
 
 let renderLogGeneration = 0; // invalidates in-flight chunked renders
 
 function renderLog() {
   const gen = ++renderLogGeneration;
-  state.logSig = state.log.map((c) => c.hash).join(',')
-    + '|' + [...state.unpushed].sort().join(',');
   const list = $('log-list');
   const listTop = list.scrollTop;
   const listLeft = list.scrollLeft;
@@ -1140,6 +960,9 @@ function renderLog() {
   // instant, the rest is appended in background slices. A newer render
   // supersedes an in-flight one through the generation token.
   state.shownLog = shown;
+  // hash -> row index, so shift-click range selection is O(1) lookups
+  // instead of rebuilding an index array on every click
+  state.logIndex = new Map(shown.map((c, i) => [c.hash, i]));
   const CHUNK = 500;
   let i = 0;
   const renderChunk = () => {
@@ -1147,104 +970,105 @@ function renderLog() {
     const frag = document.createDocumentFragment();
     const end = Math.min(i + CHUNK, shown.length);
     for (; i < end; i++) {
-    const c = shown[i];
-    const row = document.createElement('div');
-    row.className = 'log-row';
-    row.dataset.hash = c.hash;
-    if (state.selectedCommits.has(c.hash)) row.classList.add('selected');
-    const tagBadges = (c.tags || []).map((t) => `<span class="tag-badge">${esc(t)}</span>`).join('');
-    const unpushed = !state.behindBranch && state.unpushed.has(c.hash)
-      ? '<span class="unpushed-arrow" title="Not pushed yet">↑</span>' : '';
-    row.innerHTML = `
-      <div class="subject">${tagBadges}${esc(c.subject)}</div>
-      <div class="meta"><span class="hash">${esc(c.hash)}</span> · ${esc(c.author)} · ${esc(relDate(c.date))}</div>${unpushed}`;
-    row.addEventListener('click', (ev) => {
-      if (ev.metaKey || ev.ctrlKey) {
-        // mod-click toggles the commit in the multi-selection; the diff pane
-        // only follows when the selection is back down to one commit
-        if (state.selectedCommits.has(c.hash)) state.selectedCommits.delete(c.hash);
-        else state.selectedCommits.add(c.hash);
-        if (!state.selectedCommits.size) state.selectedCommits.add(c.hash);
-        state.logAnchor = c.hash;
-        if (state.selectedCommits.size === 1) {
-          state.selectedCommit = [...state.selectedCommits][0];
-          showCommitDiff(c);
-        }
-        highlightLogSelection();
-        return;
-      }
-      if (ev.shiftKey && state.logAnchor) {
-        // shift-click selects the range between the anchor and this commit
-        const idx = (state.shownLog || []).map((x) => x.hash);
-        const a = idx.indexOf(state.logAnchor);
-        const b = idx.indexOf(c.hash);
-        if (a !== -1 && b !== -1) {
-          for (let k = Math.min(a, b); k <= Math.max(a, b); k++) state.selectedCommits.add(idx[k]);
+      const c = shown[i];
+      const row = document.createElement('div');
+      row.className = 'log-row';
+      row.dataset.hash = c.hash;
+      if (state.selectedCommits.has(c.hash)) row.classList.add('selected');
+      const tagBadges = (c.tags || []).map((t) => `<span class="tag-badge">${esc(t)}</span>`).join('');
+      const unpushed = !state.behindBranch && state.unpushed.has(c.hash)
+        ? '<span class="unpushed-arrow" title="Not pushed yet">↑</span>' : '';
+      row.innerHTML = `
+        <div class="subject">${tagBadges}${esc(c.subject)}</div>
+        <div class="meta"><span class="hash">${esc(c.hash)}</span> · ${esc(c.author)} · ${esc(relDate(c.date))}</div>${unpushed}`;
+      row.addEventListener('click', (ev) => {
+        if (ev.metaKey || ev.ctrlKey) {
+          // mod-click toggles the commit in the multi-selection; the diff pane
+          // only follows when the selection is back down to one commit
+          if (state.selectedCommits.has(c.hash)) state.selectedCommits.delete(c.hash);
+          else state.selectedCommits.add(c.hash);
+          if (!state.selectedCommits.size) state.selectedCommits.add(c.hash);
+          state.logAnchor = c.hash;
+          if (state.selectedCommits.size === 1) {
+            state.selectedCommit = [...state.selectedCommits][0];
+            showCommitDiff(c);
+          }
           highlightLogSelection();
           return;
         }
-      }
-      state.selectedCommit = c.hash;
-      state.selectedCommits = new Set([c.hash]);
-      state.logAnchor = c.hash;
-      highlightLogSelection();
-      showCommitDiff(c);
-    });
-    // right-click popup: revert (normal mode) or cherry-pick (behind mode),
-    // plus copy/paste of commits for cherry-picking across repos. With
-    // several commits selected the popup offers only "Copy cherry pick".
-    row.addEventListener('contextmenu', async (ev) => {
-      ev.preventDefault();
-      if (!state.selected) return;
-      const hashes = orderedLogSelection();
-      const multi = hashes.length > 1;
-      const act = await api.popupHistoryMenu(state.selected, c.hash, c.subject, !!state.behindBranch, hashes.length);
-      if (!act) return;
-      if (act === 'copy') {
-        await api.copyCherry(state.selected, hashes);
-        setResult(`Copied ${hashes.length} commit(s) for cherry-pick.`, false);
-        return;
-      }
-      if (multi) return;
-      if (act === 'paste') {
-        const clip = await api.getCherryClipboard();
-        if (!clip) return;
-        const r = await doCherryPick(clip.hashes, clip.repo);
-        if (r && r.ok) {
-          setResult(`Cherry-picked ${clip.hashes.length} commit(s) onto ${state.currentBranch}.`, false);
+        if (ev.shiftKey && state.logAnchor) {
+          // shift-click selects the range between the anchor and this commit
+          const a = state.logIndex.get(state.logAnchor);
+          const b = state.logIndex.get(c.hash);
+          if (a !== undefined && b !== undefined) {
+            for (let k = Math.min(a, b); k <= Math.max(a, b); k++) {
+              state.selectedCommits.add(shown[k].hash);
+            }
+            highlightLogSelection();
+            return;
+          }
         }
-        return;
-      }
-      if (act === 'cherry') {
-        await doCherryPick(c.hash);
-        return;
-      }
-      if (act === 'revert') {
-        const r = await api.revertCommit(state.selected, c.hash);
-        if (r.ok) {
-          setResult(`Reverted ${c.hash} in a new commit.`, false);
-          await Promise.all([refreshStatus(), refreshLog(), refreshBranches()]);
-          await refreshCounts();
-        } else {
-          setResult(`Revert failed:\n${r.error || r.output || ''}`, true);
+        state.selectedCommit = c.hash;
+        state.selectedCommits = new Set([c.hash]);
+        state.logAnchor = c.hash;
+        highlightLogSelection();
+        showCommitDiff(c);
+      });
+      // right-click popup: revert (normal mode) or cherry-pick (behind mode),
+      // plus copy/paste of commits for cherry-picking across repos. With
+      // several commits selected the popup offers only "Copy cherry pick".
+      row.addEventListener('contextmenu', async (ev) => {
+        ev.preventDefault();
+        if (!state.selected) return;
+        const hashes = orderedLogSelection();
+        const multi = hashes.length > 1;
+        const act = await api.popupHistoryMenu(state.selected, c.hash, c.subject, !!state.behindBranch, hashes.length);
+        if (!act) return;
+        if (act === 'copy') {
+          await api.copyCherry(state.selected, hashes);
+          setResult(`Copied ${hashes.length} commit(s) for cherry-pick.`, false);
+          return;
         }
-        return;
-      }
-      if (act === 'undo') {
-        // mixed reset: HEAD moves back one commit, the commit's changes stay
-        // in the working tree (unstaged). The menu only offers this for the
-        // last commit while unpushed; asked first, it's final.
-        if (!confirm(`Undo commit ${c.hash}?\n\nHEAD moves back one commit; the commit's changes stay in the working tree.`)) return;
-        const r = await api.undoLastCommit(state.selected, c.hash);
-        if (r.ok) {
-          setResult(`Undid commit ${c.hash}; its changes are back in the working tree.`, false);
-          await Promise.all([refreshStatus(), refreshLog(), refreshBranches()]);
-          await refreshCounts();
-        } else {
-          setResult(`Undo commit failed:\n${r.error || r.output || ''}`, true);
+        if (multi) return;
+        if (act === 'paste') {
+          const clip = await api.getCherryClipboard();
+          if (!clip) return;
+          const r = await doCherryPick(clip.hashes, clip.repo);
+          if (r && r.ok) {
+            setResult(`Cherry-picked ${clip.hashes.length} commit(s) onto ${state.currentBranch}.`, false);
+          }
+          return;
         }
-      }
-    });
+        if (act === 'cherry') {
+          await doCherryPick(c.hash);
+          return;
+        }
+        if (act === 'revert') {
+          const r = await api.revertCommit(state.selected, c.hash);
+          if (r.ok) {
+            setResult(`Reverted ${c.hash} in a new commit.`, false);
+            await Promise.all([refreshStatus(), refreshLog(), refreshBranches()]);
+            await refreshCounts();
+          } else {
+            setResult(`Revert failed:\n${r.error || r.output || ''}`, true);
+          }
+          return;
+        }
+        if (act === 'undo') {
+          // mixed reset: HEAD moves back one commit, the commit's changes stay
+          // in the working tree (unstaged). The menu only offers this for the
+          // last commit while unpushed; asked first, it's final.
+          if (!confirm(`Undo commit ${c.hash}?\n\nHEAD moves back one commit; the commit's changes stay in the working tree.`)) return;
+          const r = await api.undoLastCommit(state.selected, c.hash);
+          if (r.ok) {
+            setResult(`Undid commit ${c.hash}; its changes are back in the working tree.`, false);
+            await Promise.all([refreshStatus(), refreshLog(), refreshBranches()]);
+            await refreshCounts();
+          } else {
+            setResult(`Undo commit failed:\n${r.error || r.output || ''}`, true);
+          }
+        }
+      });
       frag.appendChild(row);
     }
     list.appendChild(frag);
@@ -1345,10 +1169,33 @@ async function fullRefresh({ keepSelection = true, showIndicator = true, scan = 
   }
 }
 
-// Background refresh: everything the Refresh button does, every 5 seconds,
-// silently (no "Scanning…" indicator) and never overlapping a running one.
-setInterval(() => { fullRefresh({ showIndicator: false, scan: false }); }, 5000);
-setInterval(() => { fullRefresh({ showIndicator: false }); }, 30000);
+// Background refresh: everything the Refresh button does, every 5 seconds
+// (status only) and every 30 seconds (plus a tree scan), silently (no
+// "Scanning…" indicator) and never overlapping a running one. The timers
+// pause while the window is hidden — a hidden window gains nothing from
+// fresh data — and one refresh runs as soon as it becomes visible again,
+// so the UI is never left stale.
+let quickTimer = null;
+let scanTimer = null;
+function startTimers() {
+  if (quickTimer) return;
+  quickTimer = setInterval(() => { fullRefresh({ showIndicator: false, scan: false }); }, 5000);
+  scanTimer = setInterval(() => { fullRefresh({ showIndicator: false }); }, 30000);
+}
+function stopTimers() {
+  clearInterval(quickTimer);
+  clearInterval(scanTimer);
+  quickTimer = null;
+  scanTimer = null;
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') stopTimers();
+  else {
+    fullRefresh({ showIndicator: false, scan: false });
+    startTimers();
+  }
+});
+startTimers();
 
 // ---------- repo actions ----------
 
@@ -1381,6 +1228,7 @@ $('btn-add').addEventListener('click', async () => {
 // follows the URL until the user edits it.
 function askClone(destDir) {
   return new Promise((resolve) => {
+    const ac = new AbortController();
     const modal = $('clone-modal');
     const input = $('clone-url');
     const dirInput = $('clone-dir');
@@ -1407,14 +1255,8 @@ function askClone(destDir) {
     input.focus();
     const done = (val) => {
       modal.hidden = true;
-      $('btn-clone-ok').removeEventListener('click', onOk);
-      $('btn-clone-cancel').removeEventListener('click', onCancel);
-      $('btn-clone-browse').removeEventListener('click', onBrowse);
-      modal.removeEventListener('mousedown', onBackdrop);
-      for (const el of [input, dirInput, nameInput]) el.removeEventListener('keydown', onKey);
-      input.removeEventListener('input', onUrlInput);
-      nameInput.removeEventListener('input', onNameInput);
-      dirInput.removeEventListener('input', updateHint);
+      // One abort tears down every listener registered below with the signal.
+      ac.abort();
       resolve(val);
     };
     const submit = () => {
@@ -1438,16 +1280,19 @@ function askClone(destDir) {
       if (e.key === 'Enter') submit();
       if (e.key === 'Escape') done(null);
     };
-    $('btn-clone-ok').addEventListener('click', onOk);
-    $('btn-clone-cancel').addEventListener('click', onCancel);
-    $('btn-clone-browse').addEventListener('click', onBrowse);
-    modal.addEventListener('mousedown', onBackdrop);
-    input.addEventListener('keydown', onKey);
-    dirInput.addEventListener('keydown', onKey);
-    nameInput.addEventListener('keydown', onKey);
-    input.addEventListener('input', onUrlInput);
-    nameInput.addEventListener('input', onNameInput);
-    dirInput.addEventListener('input', updateHint);
+    // All listeners share one AbortController signal so done() can detach
+    // them all at once.
+    const signal = ac.signal;
+    $('btn-clone-ok').addEventListener('click', onOk, { signal });
+    $('btn-clone-cancel').addEventListener('click', onCancel, { signal });
+    $('btn-clone-browse').addEventListener('click', onBrowse, { signal });
+    modal.addEventListener('mousedown', onBackdrop, { signal });
+    input.addEventListener('keydown', onKey, { signal });
+    dirInput.addEventListener('keydown', onKey, { signal });
+    nameInput.addEventListener('keydown', onKey, { signal });
+    input.addEventListener('input', onUrlInput, { signal });
+    nameInput.addEventListener('input', onNameInput, { signal });
+    dirInput.addEventListener('input', updateHint, { signal });
   });
 }
 

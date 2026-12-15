@@ -107,6 +107,9 @@ async function buildTree(roots, excluded = []) {
     } catch {
       found = [];
     }
+    // Hand the scan result to the git layer: nested-repo detection in status()
+    // reuses it instead of walking every repo's tree again.
+    git.rememberScan(root, found);
     // repos hidden through Remove Repository (and everything nested in them)
     found = found.filter((rp) => !isExcluded(rp));
     const rootNode = {
@@ -140,6 +143,20 @@ async function buildTree(roots, excluded = []) {
     tree.push(rootNode);
   }
   return tree;
+}
+
+// Show a popup menu anchored to the calling window and resolve with the
+// picked action (the item's `act` value) or null when dismissed. Items are
+// plain MenuTemplate entries; anything without a click handler gets one that
+// records its `act`.
+function popupMenu(e, items) {
+  return new Promise((resolve) => {
+    let picked = null;
+    const template = items.map((it) => (it.click ? it : { ...it, click: () => { picked = it.act; } }));
+    const menu = Menu.buildFromTemplate(template);
+    menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
+    menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
+  });
 }
 
 function registerHandlers() {
@@ -207,16 +224,9 @@ function registerHandlers() {
   // (folder picking reuses the existing dialog:pickFolder handler)
 
   // Right-click menu on a directory row in the repo tree.
-  ipcMain.handle('menu:tree', async (e) => {
-    let picked = null;
-    const menu = Menu.buildFromTemplate([
-      { label: 'Clone here…', click: () => { picked = 'clone'; } },
-    ]);
-    return await new Promise((resolve) => {
-      menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
-      menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
-    });
-  });
+  ipcMain.handle('menu:tree', (e) => popupMenu(e, [
+    { act: 'clone', label: 'Clone here…' },
+  ]));
 
   ipcMain.handle('dialog:pickFolder', async () => {
     const r = await dialog.showOpenDialog(win, { properties: ['openDirectory'] });
@@ -260,7 +270,6 @@ function registerHandlers() {
   ipcMain.handle('repo:stashpop', (e, repo) => git.stashPop(repo));
   ipcMain.handle('repo:stashdrop', (e, repo) => git.stashDrop(repo));
 
-
   // Popup menu on a history row. In behind mode the action is cherry-pick,
   // otherwise revert. Every mode also offers "Copy cherry pick" (remembers
   // the commit and puts its sha on the clipboard) and "Paste cherry pick",
@@ -275,16 +284,11 @@ function registerHandlers() {
     const clipHashes = cherryClipboard ? cherryClipboard.hashes : null;
     const pasteOk = clipHashes
       ? await git.canCherryPick(repo, clipHashes, cherryClipboard.repo) : false;
-    let picked = null;
     if (multiCount > 1) {
-      const menu = Menu.buildFromTemplate([{
+      return popupMenu(e, [{
+        act: 'copy',
         label: `Copy cherry pick (${multiCount} commits)`,
-        click: () => { picked = 'copy'; },
       }]);
-      return await new Promise((resolve) => {
-        menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
-        menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
-      });
     }
     // Undo commit: only the last commit, only while unpushed
     let undoOk = false;
@@ -296,37 +300,30 @@ function registerHandlers() {
     const template = [];
     if (behind) {
       template.push({
+        act: 'cherry',
         label: `Cherry-pick commit ${hash} ("${(subject || '').slice(0, 60)}")`,
-        click: () => { picked = 'cherry'; },
       });
     } else {
       template.push({
+        act: 'revert',
         label: `Revert commit ${hash} ("${(subject || '').slice(0, 60)}")`,
-        click: () => { picked = 'revert'; },
       });
       template.push({
+        act: 'undo',
         label: `Undo commit ${hash} ("${(subject || '').slice(0, 60)}")`,
         enabled: undoOk,
-        click: () => { picked = 'undo'; },
       });
     }
     template.push(
       { type: 'separator' },
+      { act: 'copy', label: 'Copy cherry pick' },
       {
-        label: 'Copy cherry pick',
-        click: () => { picked = 'copy'; },
-      },
-      {
+        act: 'paste',
         label: `Paste cherry pick${clipHashes ? ` (${clipHashes[0].slice(0, 8)}${clipHashes.length > 1 ? ` +${clipHashes.length - 1} more` : ''})` : ''}`,
         enabled: pasteOk,
-        click: () => { picked = 'paste'; },
       },
     );
-    return await new Promise((resolve) => {
-      const menu = Menu.buildFromTemplate(template);
-      menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
-      menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
-    });
+    return popupMenu(e, template);
   });
 
   // "Copy cherry pick": remember the commits for "Paste cherry pick" in any
@@ -339,28 +336,22 @@ function registerHandlers() {
   });
   ipcMain.handle('cherry:clipboard', () => cherryClipboard);
 
-  // Popup menu on a changes row: commit the selection (uses the commit
-  // message box) or discard its changes. Resolves to 'commit', 'revert' or
   // Popup menu on the changes list: commit, revert, and stash actions.
+  // Commit uses the commit message box; revert discards the selection.
   // Stash sets ONLY the selected (staged) files aside; Unstash applies and
   // removes the latest stash; Discard throws the latest stash away.
   ipcMain.handle('menu:changes', async (e, repo, n, merging) => {
     const stashes = await git.stashList(repo);
-    return await new Promise((resolve) => {
-      let picked = null;
-      const menu = Menu.buildFromTemplate([
-        { label: `Commit ${n} file(s)`, click: () => { picked = 'commit'; } },
-        // While a merge is in progress the staged files belong to the merge:
-        // reverting them destroys it, so the option is off.
-        { label: `Revert changes in ${n} file(s)`, enabled: !merging, click: () => { picked = 'revert'; } },
-        { type: 'separator' },
-        { label: n ? `Stash ${n} selected file(s)` : 'Stash', enabled: !!n, click: () => { picked = 'stash'; } },
-        { label: `Unstash${stashes.length ? ` (${stashes.length} in total)` : ''}`, enabled: !!stashes.length, click: () => { picked = 'unstash'; } },
-        { label: `Discard stash${stashes.length ? ` (${stashes.length} in total)` : ''}`, enabled: !!stashes.length, click: () => { picked = 'drop'; } },
-      ]);
-      menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
-      menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
-    });
+    return popupMenu(e, [
+      { act: 'commit', label: `Commit ${n} file(s)` },
+      // While a merge is in progress the staged files belong to the merge:
+      // reverting them destroys it, so the option is off.
+      { act: 'revert', label: `Revert changes in ${n} file(s)`, enabled: !merging },
+      { type: 'separator' },
+      { act: 'stash', label: n ? `Stash ${n} selected file(s)` : 'Stash', enabled: !!n },
+      { act: 'unstash', label: `Unstash${stashes.length ? ` (${stashes.length} in total)` : ''}`, enabled: !!stashes.length },
+      { act: 'drop', label: `Discard stash${stashes.length ? ` (${stashes.length} in total)` : ''}`, enabled: !!stashes.length },
+    ]);
   });
 
   ipcMain.handle('repo:resolveconflict', (e, repo, file, side) => git.resolveConflict(repo, file, side));
@@ -369,32 +360,20 @@ function registerHandlers() {
   // contents, or open the file in the editor for manual resolution.
   ipcMain.handle('menu:conflict', async (e, repo, file) => {
     const names = await git.mergeBranchNames(repo);
-    return await new Promise((resolve) => {
-      let picked = null;
-      const menu = Menu.buildFromTemplate([
-        { label: `Take contents from ${names.ours} (ours)`, click: () => { picked = 'ours'; } },
-        { label: `Take contents from ${names.theirs} (theirs)`, click: () => { picked = 'theirs'; } },
-        { type: 'separator' },
-        { label: 'Resolve manually in editor', click: () => { picked = 'manual'; } },
-      ]);
-      menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
-      menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
-    });
+    return popupMenu(e, [
+      { act: 'ours', label: `Take contents from ${names.ours} (ours)` },
+      { act: 'theirs', label: `Take contents from ${names.theirs} (theirs)` },
+      { type: 'separator' },
+      { act: 'manual', label: 'Resolve manually in editor' },
+    ]);
   });
 
   ipcMain.handle('repo:openineditor', (e, repo, relPath) => openInEditor(repo, relPath));
 
-  ipcMain.handle('menu:diff', async (e) => {
-    return await new Promise((resolve) => {
-      let picked = null;
-      const menu = Menu.buildFromTemplate([
-        { label: 'Changes only', click: () => { picked = 'asis'; } },
-        { label: 'Whole file(s) with changes', click: () => { picked = 'full'; } },
-      ]);
-      menu.on('menu-will-close', () => setTimeout(() => resolve(picked), 0));
-      menu.popup({ window: BrowserWindow.fromWebContents(e.sender) });
-    });
-  });
+  ipcMain.handle('menu:diff', (e) => popupMenu(e, [
+    { act: 'asis', label: 'Changes only' },
+    { act: 'full', label: 'Whole file(s) with changes' },
+  ]));
 
   ipcMain.handle('repos:scan', async () => {
     const cfg = await readConfig();
@@ -404,12 +383,18 @@ function registerHandlers() {
   // Batched dirty-state for every repo in the tree: one call from the renderer.
   ipcMain.handle('repos:statuses', async (e, repoPaths) => {
     const out = {};
-    await Promise.all((repoPaths || []).map(async (rp) => {
-      const s = await git.status(rp);
-      out[rp] = s.error
-        ? { dirty: 0, error: s.error }
-        : { branch: s.branch, upstream: s.upstream, ahead: s.ahead, behind: s.behind, dirty: s.dirty };
-    }));
+    const paths = repoPaths || [];
+    // Bounded parallelism: an unbounded Promise.all would spawn one git
+    // process per repo at once, every 5-second refresh.
+    const CHUNK = 8;
+    for (let i = 0; i < paths.length; i += CHUNK) {
+      await Promise.all(paths.slice(i, i + CHUNK).map(async (rp) => {
+        const s = await git.status(rp);
+        out[rp] = s.error
+          ? { dirty: 0, error: s.error }
+          : { branch: s.branch, upstream: s.upstream, ahead: s.ahead, behind: s.behind, dirty: s.dirty };
+      }));
+    }
     return out;
   });
 

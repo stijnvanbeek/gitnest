@@ -53,7 +53,11 @@ contextBridge.exposeInMainWorld('gitnest', {
   resolveConflict: (repo, file, side) => ipcRenderer.invoke('repo:resolveconflict', repo, file, side),
   popupConflictMenu: (repo, file) => ipcRenderer.invoke('menu:conflict', repo, file),
   getOpLog: () => ipcRenderer.invoke('git:oplog'),
-  onOp: (cb) => ipcRenderer.on('git:op', (e, entry) => cb(entry)),
+  onOp: (cb) => {
+    const h = (e, entry) => cb(entry);
+    ipcRenderer.on('git:op', h);
+    return () => ipcRenderer.removeListener('git:op', h);
+  },
   setConfig: (patch) => ipcRenderer.invoke('config:set', patch),
   pickEditor: () => ipcRenderer.invoke('dialog:pickEditor'),
 });
