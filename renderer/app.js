@@ -635,8 +635,19 @@ async function syncStaging(prev) {
   // merged changes live in the index): unstaging any of them would destroy
   // the merge, so deselection does not unstage until it is concluded.
   const toUnstage = s.merging ? [] : prevFiles.filter((f) => !nextSet.has(f) && staged.has(f));
-  if (toStage.length) await api.stage(state.selected, toStage);
-  if (toUnstage.length) await api.unstage(state.selected, toUnstage);
+  // Surface staging failures: a stale .git/index.lock or a permissions
+  // problem would otherwise look like a dead selection — the rows show as
+  // selected, but nothing is ever staged and Commit stays disabled.
+  let failure = null;
+  if (toStage.length) {
+    const r = await api.stage(state.selected, toStage);
+    if (r && !r.ok && !failure) failure = r.error || 'git add failed';
+  }
+  if (toUnstage.length) {
+    const r = await api.unstage(state.selected, toUnstage);
+    if (r && !r.ok && !failure) failure = r.error || 'git reset failed';
+  }
+  if (failure) setResult(`Staging failed: ${failure}`, true);
   if (toStage.length || toUnstage.length) {
     await Promise.all([refreshStatus(), refreshCounts()]);
   }
